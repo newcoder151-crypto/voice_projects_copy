@@ -1,0 +1,7 @@
+# Speaker labels with the pyannote backend (diarization.backend: pyannote, the default). Not needed for dial / server.
+# pyannote.audio 4.2 needs Python 3.11 or newer. The pins keep the CUDA 12 build of torch, which matches
+# CTranslate2 (faster-whisper) and requirements-gpu.txt; newer torch releases move to CUDA 13.
+pyannote.audio==4.2.0
+torch==2.10.0
+torchaudio==2.10.0
+torchcodec==0.10.0

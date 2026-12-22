@@ -1,0 +1,9 @@
+# Runtime dependencies (offline install uses the wheelhouse built from this file).
+faster-whisper==1.2.1
+# PyAV 19 removed an option faster-whisper 1.2.1 still passes (audio decoding fails), so stay below 19.
+av==16.1.0
+sounddevice==0.5.6
+PyYAML==6.0.3
+numpy>=1.26,<3
+# Streaming speech recognition for the voice dial / OC server (asr.backend: sherpa). CPU only, no torch.
+sherpa-onnx==2.0.4

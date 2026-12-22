@@ -1,0 +1,5 @@
+# Test-only values (the UDP tests bind to an OS-chosen port on this host).
+udp_test_host: localhost
+# Two machines pretending to be OCs (all 127.x addresses are this computer, so no network is needed).
+oc_ip_a: 127.0.0.2
+oc_ip_b: 127.0.0.3
