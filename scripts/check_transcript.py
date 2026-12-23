@@ -39,22 +39,10 @@ def parse_transcript(path: Path) -> list[dict]:
 
 
 def transmissions(audio: np.ndarray, bridge_s: float = 0.6, min_s: float = 0.4) -> list[tuple[float, float]]:
-    """(start, end) of every stretch with audible sound, joining pauses shorter than `bridge_s`."""
-    n = len(audio) // int(RATE * FRAME_S)
-    frames = audio[: n * int(RATE * FRAME_S)].reshape(n, -1)
-    active = 20 * np.log10(np.sqrt((frames ** 2).mean(1)) + 1e-9) > SILENCE_DB
-    bridge = int(bridge_s / FRAME_S)
-    runs, i = [], 0
-    while i < n:
-        if active[i]:
-            j = i
-            while j < n and (active[j] or active[j:j + bridge].any()):
-                j += 1
-            runs.append((i * FRAME_S, j * FRAME_S))
-            i = j
-        else:
-            i += 1
-    return [(a, b) for a, b in runs if b - a >= min_s]
+    """(start, end) of every stretch with audible sound (the same detector radio mode uses)."""
+    from voice.transcribe.radio import find_bursts
+
+    return find_bursts(audio, SILENCE_DB, bridge_s, min_s, RATE)
 
 
 def _overlap(a0, a1, b0, b1) -> float:

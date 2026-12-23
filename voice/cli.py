@@ -42,6 +42,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                 any_cmd.add_argument("--denoise", choices=("highpass", "fft"), default=None,
                                      help="clean the audio first (default: audio_cleanup.enabled in settings.yaml)")
                 any_cmd.add_argument("--no-denoise", action="store_true", help="no noise cleanup (overrides the settings)")
+            for files_cmd in (file_cmd, watch_cmd):
+                files_cmd.add_argument("--radio", action="store_true", help="push-to-talk radio recording: one line and one "
+                                       "speaker per transmission (default: transcribe.mode in settings.yaml)")
+                files_cmd.add_argument("--no-radio", action="store_true", help="standard mode (overrides transcribe.mode)")
             for files_cmd in (file_cmd, watch_cmd):  # speaker labels apply to audio files, not to live audio
                 files_cmd.add_argument("--speakers", type=int, default=None, metavar="N",
                                        help="label who is speaking; N = how many people talk (0 = find out by itself)")
@@ -97,10 +101,19 @@ def _cleanup_method(args: argparse.Namespace, cfg: Config) -> str | None:
     return str(cfg.get("audio_cleanup.method", "fft")) if cfg.get("audio_cleanup.enabled", False) else None
 
 
-def _whisper_config(project: str, cfg: Config) -> Config:
+def _radio_mode(args: argparse.Namespace, cfg: Config) -> bool:
+    """Radio mode for audio files: --no-radio, else --radio, else transcribe.mode."""
+    if args.project != "transcribe" or args.mode not in ("file", "watch") or getattr(args, "no_radio", False):
+        return False
+    return bool(getattr(args, "radio", False)) or str(cfg.get("transcribe.mode", "standard")).strip().lower() == "radio"
+
+
+def _whisper_config(project: str, cfg: Config, radio: bool = False) -> Config:
     """The settings the Whisper model is built from: `transcribe.asr` overrides `asr` for the transcribe project only."""
     overrides = cfg.get("transcribe.asr", None) or {}
     overrides = {key: value for key, value in overrides.items() if key != "model_name"}  # model_name: download script only
+    if radio:
+        overrides["batch_size"] = 0  # radio mode decodes its own 28 s windows one after the other
     return cfg.with_overrides("asr", overrides) if project == "transcribe" and overrides else cfg
 
 
@@ -124,7 +137,7 @@ def _run(args: argparse.Namespace) -> int:
         transcriber = SherpaTranscriber(cfg)
     else:  # Whisper (also used by the transcribe project, which needs real sentences and timestamps)
         from voice.asr import Transcriber
-        whisper_cfg = _whisper_config(args.project, cfg)
+        whisper_cfg = _whisper_config(args.project, cfg, _radio_mode(args, cfg))
         if args.project == "transcribe":
             _warn_if_english_only(whisper_cfg, getattr(args, "language", None) or cfg.get("transcribe.language", None))
         transcriber = Transcriber(whisper_cfg)
@@ -141,7 +154,9 @@ def _run(args: argparse.Namespace) -> int:
     if args.project == "transcribe" and getattr(args, "language", None):
         service.configure(language=args.language)
     if args.project == "transcribe":
-        service.configure(cleanup=cleanup or False)
+        service.configure(cleanup=cleanup or False, radio=_radio_mode(args, cfg))
+        if _radio_mode(args, cfg):
+            log.info("Radio mode on: one line and one speaker per transmission")
         if cleanup:
             log.info("Noise cleanup on: %s", cleanup)
     if args.project == "transcribe" and args.mode in ("file", "watch"):

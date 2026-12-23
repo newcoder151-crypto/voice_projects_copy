@@ -234,8 +234,19 @@ transcribe: # Project 2: transcription to files
   output_dir: data/transcribe/output
   language: null # null = auto-detect. Set it when you know it ("hi" Hindi, "en" English): more reliable than detection.
   #                Also on the command line:  --language hi
-  initial_prompt: null
+  initial_prompt: null # words Whisper should expect, e.g. callsigns and technical terms: "Radio traffic between Alpha, Tango, Lima and Sierra. DID, NID, L-band."
   timestamps_in_txt: true
+  # standard = any recording. radio = push-to-talk radio net: silence between transmissions, one person per transmission.
+  # Radio mode gives one line and ONE speaker per transmission, exact times, and does not drop sentences. Also: --radio
+  mode: standard
+  radio:
+    silence_db: -70 # quieter than this = silence between transmissions
+    bridge_seconds: 0.6 # a pause shorter than this stays inside one transmission
+    min_seconds: 0.4 # shorter sounds are clicks, not transmissions
+    pad_seconds: 0.15 # kept before and after each transmission
+    pack_seconds: 28 # transmissions are packed into windows of at most this many seconds for Whisper
+    vad_threshold: 0.3 # voice detector sensitivity for deciding whether a transmission has speech (lower = keeps fainter ones)
+    min_speech_seconds: 0.3 # a transmission needs at least this much speech to be transcribed (noise-only ones are skipped)
   # Whisper model for transcription only (dial and the OC server keep using asr.model_path above). Use a MULTILINGUAL
   # model here: the English-only ones (names ending in .en, like small.en) cannot write Hindi or any other language.
   asr:

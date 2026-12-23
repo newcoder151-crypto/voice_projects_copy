@@ -75,6 +75,12 @@ def main() -> int:
             print("       fix: run  python scripts/download_models.py  (needs internet once), "
                   "or copy bundle/models into models/")
 
+    if str(cfg.get("transcribe.mode", "standard")).lower() == "radio" and bool(cfg.get("diarization.enabled", False)):
+        voice_model = cfg.path("diarization.embedding_model")  # radio mode: one voice fingerprint per transmission
+        report(voice_model.is_file(), "speaker voice model (radio mode)", str(voice_model))
+        if not voice_model.is_file():
+            print("       fix: run  python scripts/download_models.py  (needs internet once), or copy bundle/models into models/")
+
     if cfg.get("transcribe.asr.model_path", None):  # the Whisper model of the transcribe project
         transcribe_model = cfg.path("transcribe.asr.model_path")
         report((transcribe_model / "model.bin").is_file(), "transcribe Whisper model (transcribe.asr.model_path)",

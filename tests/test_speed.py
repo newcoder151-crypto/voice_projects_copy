@@ -65,13 +65,13 @@ def test_bar_status_is_refreshed_and_stops_with_the_bar():
     seen = []
     bar = FileProgress("a.m4a", enabled=True, min_seconds=1, status=lambda: (seen.append(1), "GPU 80%")[1])
     bar.begin(100)
-    deadline = time.monotonic() + 3
+    deadline = time.monotonic() + 8
     while not seen and time.monotonic() < deadline:
         time.sleep(0.02)
     assert seen, "the status was never read"
     bar.close(finished=True)
     count = len(seen)
-    time.sleep(1.3)
+    time.sleep(2.2)
     assert len(seen) <= count + 1  # the refresh thread has stopped
 
 

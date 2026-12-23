@@ -14,7 +14,8 @@ from voice.config import Config
 from voice.models import Segment, Utterance
 from voice.progress import FileProgress
 from voice.resources import ResourceMonitor
-from voice.transcribe.speakers import assign_speakers, speaker_label
+from voice.transcribe import radio
+from voice.transcribe.speakers import _join, assign_speakers, speaker_label
 from voice.transcribe.writer import LiveSession, write_file_transcript
 
 log = logging.getLogger(__name__)
@@ -74,6 +75,7 @@ class TranscribeService:
         self._diarize = bool(cfg.get("diarization.enabled", False))
         self._num_speakers = int(cfg.get("diarization.num_speakers", 0) or 0)
         self._cleanup = str(cfg.get("audio_cleanup.method", "fft")) if cfg.get("audio_cleanup.enabled", False) else None
+        self._radio = str(cfg.get("transcribe.mode", "standard")).strip().lower() == "radio"
         self._parallel = bool(cfg.get("diarization.parallel", False))
         self._merge_gap = float(cfg.get("diarization.merge_gap_seconds", 1.5))
         self._max_turn = float(cfg.get("diarization.max_turn_seconds", 30))
@@ -82,13 +84,15 @@ class TranscribeService:
     # ---- speaker labels
 
     def configure(self, speakers: bool | None = None, num_speakers: int | None = None,
-                  language: str | None = None, cleanup: str | bool | None = None) -> None:
+                  language: str | None = None, cleanup: str | bool | None = None, radio: bool | None = None) -> None:
         """Command-line overrides of diarization.enabled / num_speakers / transcribe.language / audio_cleanup
         (cleanup: a method name, False = off, None = keep the setting)."""
         if language:
             self._language = language
         if cleanup is not None:
             self._cleanup = cleanup or None
+        if radio is not None:
+            self._radio = radio
         if speakers is not None:
             self._diarize = speakers
         if num_speakers is not None:
@@ -103,6 +107,16 @@ class TranscribeService:
 
     def prepare(self) -> None:
         """Load what file mode needs before the first file, so a missing model stops the program at once."""
+        if self._radio:  # radio mode labels speakers with its own voice fingerprints: no pyannote model needed
+            if self._diarize:
+                model = self._cfg.path("diarization.embedding_model")
+                if not model.is_file():
+                    raise FileNotFoundError(
+                        f"Speaker voice model not found: {model}\n"
+                        "  On a machine with internet, download it once:  python scripts/download_models.py\n"
+                        "  On an offline machine, copy it from the bundle (bundle/models) into models/.\n"
+                        "  Or turn speaker labels off:  --no-speakers")
+            return
         if self._diarize:
             self._get_diarizer().load()
 
@@ -139,16 +153,86 @@ class TranscribeService:
         return {"audio": audio}
 
     def process_file(self, path: Path) -> tuple[Path, Path]:
-        if self._diarize:
-            segments = self._transcribe_with_speakers(Path(path))
-        else:
-            segments = self._transcriber.transcribe_file(
-                path, language=self._language, initial_prompt=self._prompt, profile=self.PROFILE,
-                **self._cleaned_audio(Path(path)),
-            )
+        segments = self._transcribe_radio(Path(path)) if self._radio else None
+        if segments is None:  # not radio mode, or the recording has no transmissions to split at
+            segments = self._transcribe_standard(Path(path))
         txt_path, json_path = write_file_transcript(self._out_dir, Path(path), segments, self._with_times)
         log.info("%s -> %s (%d segments)", Path(path).name, txt_path.name, len(segments))
         return txt_path, json_path
+
+    def _transcribe_standard(self, path: Path) -> list[Segment]:
+        if self._diarize:
+            return self._transcribe_with_speakers(path)
+        return self._transcriber.transcribe_file(
+            path, language=self._language, initial_prompt=self._prompt, profile=self.PROFILE,
+            **self._cleaned_audio(path),
+        )
+
+    def _transcribe_radio(self, path: Path) -> list[Segment] | None:
+        """Radio mode: a line per transmission, one speaker per transmission. None = not a gated recording."""
+        from voice.diarize import load_audio
+
+        audio = load_audio(path)
+        if self._cleanup:
+            from voice.audio_cleanup import build_chain, clean_array
+
+            audio = clean_array(audio, build_chain(self._cfg, self._cleanup))
+        get = lambda key, default: float(self._cfg.get(f"transcribe.radio.{key}", default))  # noqa: E731
+        transmissions = radio.find_transmissions(audio, get("silence_db", -70), get("bridge_seconds", 0.6),
+                                                 get("min_seconds", 0.4), get("pad_seconds", 0.15))
+        seconds = len(audio) / radio.RATE
+        sound = sum(t.duration for t in transmissions)
+        if len(transmissions) < 3 or sound > 0.9 * seconds:
+            log.warning("%s has no silence between transmissions: using the standard mode", path.name)
+            return None
+        speech = radio.detect_speech(audio, get("vad_threshold", 0.3))
+        spoken = radio.with_speech(transmissions, speech, get("min_speech_seconds", 0.3))
+        log.info("Radio mode: %d transmissions, %d with speech (%.1f min of sound)", len(transmissions), len(spoken), sound / 60)
+        transmissions = [transmissions[i] for i in spoken]
+        bar = FileProgress(f"{path.name} (radio)", enabled=bool(self._cfg.get("progress.enabled", True)),
+                           min_seconds=float(self._cfg.get("progress.min_audio_seconds", 60)),
+                           status=getattr(self._transcriber, "_device_status", None))
+        bar.begin(seconds)
+        finished = False
+        try:
+            found = radio.transcribe_transmissions(
+                self._transcriber, audio, transmissions, language=self._language, prompt=self._prompt,
+                profile=self.PROFILE, capacity_s=get("pack_seconds", 28), on_progress=bar.update_to)
+            finished = True
+        finally:
+            bar.close(finished=finished)
+        keep = [i for i, segment in enumerate(found) if segment is not None]
+        segments = [found[i] for i in keep]
+        if self._diarize and segments:
+            segments = self._radio_speakers(audio, [transmissions[i] for i in keep], segments)
+        return segments
+
+    def _radio_speakers(self, audio, transmissions, segments: list[Segment]) -> list[Segment]:
+        """One speaker per transmission from its voice fingerprint; neighbouring lines of one speaker are joined."""
+        from dataclasses import replace
+
+        try:
+            embeddings = radio.embed_transmissions(audio, transmissions, str(self._cfg.path("diarization.embedding_model")))
+            labels = radio.label_speakers(
+                embeddings, [t.duration for t in transmissions], self._num_speakers,
+                int(self._cfg.get("diarization.min_speakers", 0) or 0), int(self._cfg.get("diarization.max_speakers", 0) or 8))
+        except Exception:  # noqa: BLE001  a speaker problem must not lose the transcript
+            log.exception("Speaker labelling failed: writing the transcript WITHOUT speaker labels")
+            return segments
+        merged: list[Segment] = []
+        for segment, label in zip(segments, labels):
+            segment = replace(segment, speaker=label)
+            last = merged[-1] if merged else None
+            if (last is not None and last.speaker == label and segment.start - last.end <= self._merge_gap
+                    and segment.end - last.start <= self._max_turn):
+                merged[-1] = _join(last, segment)
+            else:
+                merged.append(segment)
+        spoken: dict[int, float] = {}
+        for seg in merged:
+            spoken[seg.speaker] = spoken.get(seg.speaker, 0.0) + max(seg.end - seg.start, 0.0)
+        log.info("Speakers found: %d (%s)", len(spoken), ", ".join(f"{speaker_label(n)} {sec:.0f} s" for n, sec in sorted(spoken.items())))
+        return merged
 
     def _transcribe_with_speakers(self, path: Path) -> list[Segment]:
         diarizer = self._get_diarizer()

@@ -273,11 +273,12 @@ class Transcriber:
         language: str | None = None,
         initial_prompt: str | None = None,
         profile: str | None = None,
+        word_timestamps: bool = False,
     ) -> list[Segment]:
         """Transcribe an already-cut phrase (float32, 16 kHz, mono). Times are shifted by offset."""
         rate = int(self._cfg.get("live.sample_rate", 16000))
         return self._run(audio, offset, language, initial_prompt, False, None, None, profile,
-                         audio_seconds=len(audio) / rate)
+                         audio_seconds=len(audio) / rate, word_timestamps=word_timestamps)
 
     def _run(self, audio, offset, language, initial_prompt, vad_filter, vad_parameters, progress_label, profile=None,
              audio_seconds=None, word_timestamps=False, use_batch=False) -> list[Segment]:

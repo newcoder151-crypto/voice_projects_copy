@@ -200,21 +200,35 @@ python scripts/check_transcript.py talk.wav talk.txt        # or the .json; add 
 
 It compares the transcript with its audio: how much of the speech the voice detector hears has text, lines whose times lie over silence, short fragments, and (for recordings with silences between transmissions) transmissions labelled with more than one speaker. Run it before and after changing a setting.
 
-### Radio and other noisy narrow-band recordings
+### Radio mode (push-to-talk recordings)
 
-Starting point for push-to-talk radio recordings (8 kHz, silence between transmissions). It trades speed for accuracy, which is affordable because silence is skipped and only the speech is decoded. Verify with `check_transcript.py`:
+For recordings of a radio net, with silence between transmissions and one person talking in each. The standard mode treats such a recording as continuous speech, which drops sentences, gives lines times that lie over silence and changes speaker in the middle of a sentence. Radio mode uses the structure instead:
+
+1. It finds every transmission (sound between silences) with exact start and end times.
+2. It skips transmissions without speech (squelch tails and clicks, where Whisper invents text) and drops placeholder text such as `[INAUDIBLE]`.
+3. It packs the rest into Whisper windows and gives every word back to the transmission it was spoken in, with the times of the recording.
+4. It takes one voice fingerprint per transmission and clusters them, so a transmission has exactly one speaker. The number of voices is found by itself, or given with `--speakers N`.
+
+```bash
+python scripts/download_models.py --radio            # once: the voice model (about 40 MB, no token)
+./start.sh transcribe file audio0.wav --radio --language en --speakers 4
+python scripts/check_transcript.py audio0.wav audio0.txt
+```
+
+Recommended settings for radio recordings (`settings.yaml`):
 
 ```yaml
 transcribe:
+  mode: radio                    # or pass --radio
   language: en
   initial_prompt: "Radio traffic between Alpha, Tango, Lima and Sierra. DID, NID, L-band, C2 command, OWS, track, scenario, reset, roger, hostile, friendly."   # your callsigns and terms
   asr:
-    beam_size: 5
-    batch_size: 0
-    file_vad: { threshold: 0.35, min_speech_duration_ms: 150, min_silence_duration_ms: 200, speech_pad_ms: 300 }
+    beam_size: 5                 # radio mode decodes one window at a time, so accuracy costs little time
 diarization:
-  num_speakers: 4     # the number of distinct voices on the net, if known
+  num_speakers: 4                # the number of distinct voices on the net, if known (0 = find it)
 ```
+
+A recording with no silence between transmissions falls back to the standard mode (with a warning). Radio mode is for audio files, not live audio. It does not use the pyannote model. Settings for the transmission finder are under `transcribe.radio`.
 
 ## OC server
 

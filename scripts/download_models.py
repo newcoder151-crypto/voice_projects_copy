@@ -10,6 +10,7 @@ asr.backend: whisper  downloads the faster-whisper model (asr.model_name; large-
 --diarization         also downloads the speaker-labelling model even if diarization.enabled is false. With
                       diarization.enabled: true it is always downloaded: pyannote community-1 (about 40 MB, needs a
                       free Hugging Face token, see --hf-token) or, for backend sherpa, two small ONNX files.
+--radio               also downloads the voice model radio mode needs (one file, about 40 MB, no token).
 --hf-token TOKEN      Hugging Face access token for the pyannote model (or set HF_TOKEN, or run `huggingface-cli login`).
                       One-time setup: make a free account at huggingface.co, open
                       https://huggingface.co/pyannote/speaker-diarization-community-1 and accept the conditions,
@@ -181,6 +182,18 @@ def download_diarization(cfg: Config, token: str | None = None) -> int:
     return download_sherpa_diarization(cfg)
 
 
+def download_speaker_embedding(cfg: Config) -> int:
+    """The voice-fingerprint model (a single small file) named in diarization.embedding_model."""
+    embedding = cfg.path("diarization.embedding_model")
+    if not embedding.is_file():
+        _fetch(DIARIZATION_EMBEDDING_URL.format(name=embedding.name), embedding)
+    if not embedding.is_file():
+        print(f"ERROR: {embedding} is missing after the download (check diarization.embedding_model)", file=sys.stderr)
+        return 1
+    print("Speaker voice model ready:", embedding.name)
+    return 0
+
+
 def download_sherpa_diarization(cfg: Config) -> int:
     """Sherpa backend: the file names come from diarization.* in settings.yaml."""
     segmentation = cfg.path("diarization.segmentation_model")
@@ -216,6 +229,7 @@ def main() -> int:
     parser.add_argument("--whisper", action="store_true", help="also download the Whisper model")
     parser.add_argument("--diarization", action="store_true", help="also download the speaker-labelling model")
     parser.add_argument("--hf-token", default=None, help="Hugging Face token (pyannote speaker model)")
+    parser.add_argument("--radio", action="store_true", help="also download the voice model that radio mode needs (about 40 MB, no token)")
     args = parser.parse_args()
 
     cfg = Config.load(args.config)
@@ -226,6 +240,8 @@ def main() -> int:
     transcribe_model = cfg.get("transcribe.asr.model_path", None)
     if status == 0 and transcribe_model and cfg.path("transcribe.asr.model_path") != cfg.path("asr.model_path"):
         status = download_whisper(cfg, "transcribe.asr")  # the Whisper model of the transcribe project
+    if status == 0 and (args.radio or str(cfg.get("transcribe.mode", "standard")).lower() == "radio"):
+        status = download_speaker_embedding(cfg)  # radio mode: one voice fingerprint per transmission
     if status == 0 and (args.diarization or bool(cfg.get("diarization.enabled", False))):
         status = download_diarization(cfg, args.hf_token)
     if status == 0:

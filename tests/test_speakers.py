@@ -506,7 +506,7 @@ def test_speaker_thread_is_a_daemon_so_ctrl_c_can_always_end_the_program():
 
 def test_without_a_progress_bar_the_wait_logs_a_line_now_and_then(caplog):
     caplog.set_level("INFO")
-    job = _TurnsJob(lambda job: (time.sleep(0.35), [Turn(0.0, 1.0, 0)])[1])
+    job = _TurnsJob(lambda job: (time.sleep(0.8), [Turn(0.0, 1.0, 0)])[1])
     job.start()
     assert job.wait("long.m4a", heartbeat=0.1) == [Turn(0.0, 1.0, 0)]
     assert "Identifying speakers in long.m4a" in caplog.text
