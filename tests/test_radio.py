@@ -312,21 +312,29 @@ def test_only_transmissions_with_speech_are_kept():
     assert with_speech(txs, speech, min_seconds=0.05) == [0, 2]
 
 
-def test_noise_only_transmissions_are_not_sent_to_whisper(radio_service, tmp_path, monkeypatch):
-    service, audio = radio_service
-    monkeypatch.setattr(radio, "detect_speech", lambda a, threshold=0.3, rate=16000: [(2.0, 6.0), (30.0, 33.0)])  # nothing in the 2nd and 3rd
-    sent = []
+def test_a_transmission_that_gives_no_text_still_gets_a_line(radio_service, tmp_path):
+    service, _ = radio_service
 
-    class TwoTransmissions:
-        def transcribe_array(self, pack_audio, offset=0.0, language=None, initial_prompt=None, profile=None, word_timestamps=False):
-            sent.append(len(pack_audio) / 16000)
-            words = (Word(0.1, 0.6, " said0"), Word(5.1, 5.6, " said3"))   # the pack: 4.3 s, 0.7 s silence, 3.3 s
-            return [Segment(0.1, 5.6, "x", 0.9, "en", words=words)]
+    class Deaf:
+        def transcribe_array(self, *args, **kwargs):
+            return []
 
-    service._transcriber = TwoTransmissions()
+    service._transcriber = Deaf()
     txt, _ = service.process_file(tmp_path / "net.wav")
-    assert len(sent) == 1 and sent[0] == pytest.approx(8.3, abs=0.2)          # only the two transmissions with speech
-    assert [l.split("] ")[1] for l in txt.read_text().splitlines()] == ["Speaker 1: said0", "Speaker 2: said3"]
+    assert txt.read_text().count("[unintelligible]") == 4
+
+
+def test_a_second_try_is_marked_unclear():
+    audio = net(SPANS)
+    txs = find_transmissions(audio)
+
+    class Faint:
+        def transcribe_array(self, *args, **kwargs):
+            return [Segment(0.5, 1.0, "Lima go ahead", 0.3, "en")]
+
+    out = radio.recover_missing(Faint(), audio, txs, [None] * len(txs), language="en")
+    assert [s.text for s in out] == ["(unclear) Lima go ahead"] * 4
+    assert [(s.start, s.end) for s in out] == [(t.start, t.end) for t in txs]
 
 
 @pytest.mark.parametrize("text, placeholder", [("[INAUDIBLE]", True), ("(speaking in foreign language)", True), ("[ Pause ]", True),

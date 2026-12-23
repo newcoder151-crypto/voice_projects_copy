@@ -11,6 +11,7 @@ import time
 from pathlib import Path
 
 from voice.config import Config
+from voice.filters import SegmentFilter
 from voice.models import Segment, Utterance
 from voice.progress import FileProgress
 from voice.resources import ResourceMonitor
@@ -185,10 +186,8 @@ class TranscribeService:
         if len(transmissions) < 3 or sound > 0.9 * seconds:
             log.warning("%s has no silence between transmissions: using the standard mode", path.name)
             return None
-        speech = radio.detect_speech(audio, get("vad_threshold", 0.3))
-        spoken = radio.with_speech(transmissions, speech, get("min_speech_seconds", 0.3))
-        log.info("Radio mode: %d transmissions, %d with speech (%.1f min of sound)", len(transmissions), len(spoken), sound / 60)
-        transmissions = [transmissions[i] for i in spoken]
+        # every transmission is decoded: the voice detector misses real speech on a radio link, so nothing is filtered
+        log.info("Radio mode: %d transmissions (%.1f min of sound)", len(transmissions), sound / 60)
         bar = FileProgress(f"{path.name} (radio)", enabled=bool(self._cfg.get("progress.enabled", True)),
                            min_seconds=float(self._cfg.get("progress.min_audio_seconds", 60)),
                            status=getattr(self._transcriber, "_device_status", None))
@@ -201,10 +200,12 @@ class TranscribeService:
             finished = True
         finally:
             bar.close(finished=finished)
-        keep = [i for i, segment in enumerate(found) if segment is not None]
-        segments = [found[i] for i in keep]
+        language = self._language or next((s.language for s in found if s is not None), None)
+        screen = SegmentFilter.from_config(self._cfg, self.PROFILE)  # blocklist and loop check for the second try
+        segments = radio.recover_missing(self._transcriber, audio, transmissions, found, language=language,
+                                         accept=lambda text: screen.reject_reason(text) is None)
         if self._diarize and segments:
-            segments = self._radio_speakers(audio, [transmissions[i] for i in keep], segments)
+            segments = self._radio_speakers(audio, transmissions, segments)
         return segments
 
     def _radio_speakers(self, audio, transmissions, segments: list[Segment]) -> list[Segment]:

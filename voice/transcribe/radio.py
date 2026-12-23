@@ -195,6 +195,41 @@ def transcribe_transmissions(
     return results
 
 
+# ------------------------------------------------------------------ nothing is dropped silently
+
+UNINTELLIGIBLE = "[unintelligible]"
+
+
+def recover_missing(
+    transcriber, audio: np.ndarray, transmissions: Sequence[Transmission], results: Sequence[Segment | None], *,
+    language: str | None = None, accept: Callable[[str], bool] = lambda text: True, pad_s: float = 0.5,
+    rate: int = RATE,
+) -> list[Segment]:
+    """Every transmission gets a line. One that gave no text is decoded again on its own, louder and with silence
+    around it, without the confidence filters; its text is marked "(unclear)". If that gives nothing either, the line
+    says [unintelligible], so the gap is visible in the transcript with its exact time."""
+    out: list[Segment] = []
+    pad = np.zeros(int(pad_s * rate), dtype=np.float32)
+    for tx, found in zip(transmissions, results):
+        if found is not None:
+            out.append(found)
+            continue
+        clip = np.asarray(audio[int(tx.start * rate):int(tx.end * rate)], dtype=np.float32)
+        peak = float(np.abs(clip).max()) if len(clip) else 0.0
+        if peak > 0:
+            clip = clip * (0.9 / peak)
+        # no prompt here: on a faint clip Whisper tends to repeat the prompt instead of what was said
+        segments = transcriber.transcribe_array(np.concatenate([pad, clip, pad]), 0.0, language, None, None)
+        text = " ".join(s.text.strip() for s in segments if not is_placeholder(s.text)).strip()
+        confidences = [s.confidence for s in segments if s.confidence is not None]
+        if text and accept(text):
+            out.append(Segment(tx.start, tx.end, f"(unclear) {text}",
+                               float(np.mean(confidences)) if confidences else None, language))
+        else:
+            out.append(Segment(tx.start, tx.end, UNINTELLIGIBLE, None, language))
+    return out
+
+
 # ------------------------------------------------------------------ 4. one speaker per transmission
 
 def embed_transmissions(audio: np.ndarray, transmissions: Sequence[Transmission], model_path: str,
@@ -259,12 +294,34 @@ def spectral_cluster(vectors: np.ndarray, clusters: int, seed: int = 0) -> np.nd
     return best
 
 
-def estimate_voices(vectors: np.ndarray, max_voices: int = 8) -> int:
-    """How many different voices: the largest gap in the spectrum of the voice-similarity graph."""
+def silhouette(vectors: np.ndarray, labels: np.ndarray) -> float:
+    """Mean silhouette (cosine distance) of a grouping: how much closer each voice is to its own group than to the next."""
+    distance = 1.0 - _cosine_similarity(vectors)
+    groups = np.unique(labels)
+    scores = []
+    for i in range(len(vectors)):
+        own = labels == labels[i]
+        if own.sum() < 2 or len(groups) < 2:
+            scores.append(0.0)
+            continue
+        inside = distance[i, own].sum() / (own.sum() - 1)
+        outside = min(distance[i, labels == g].mean() for g in groups if g != labels[i])
+        scores.append((outside - inside) / max(inside, outside, 1e-9))
+    return float(np.mean(scores))
+
+
+def estimate_voices(vectors: np.ndarray, max_voices: int = 8, one_voice_below: float = 0.05) -> int:
+    """How many different voices: the grouping with the best silhouette; 1 when no grouping separates anything."""
     if len(vectors) < 4:
         return 1
-    values = np.sort(np.linalg.eigvalsh(_voice_graph(vectors)))[: max_voices + 1]
-    return int(np.argmax(np.diff(values))) + 1
+    scores = {k: silhouette(vectors, spectral_cluster(vectors, k))
+              for k in range(2, min(max_voices, len(vectors) - 1) + 1)}
+    if not scores:
+        return 1
+    best = max(scores, key=scores.get)
+    log.info("Speaker count scores (higher = clearer, close values = unsure): %s",
+             ", ".join(f"{k}: {v:.2f}" for k, v in scores.items()))
+    return best if scores[best] >= one_voice_below else 1
 
 
 def label_speakers(embeddings: Sequence[np.ndarray | None], durations: Sequence[float], num_speakers: int = 0,

@@ -36,6 +36,7 @@ def make_cfg(tmp_path):
         data["transcribe"]["output_dir"] = str(tmp_path / "out")
         data["dial"]["digits"]["enabled"] = False  # the older tests check whole-number sending; the digit thread has its own tests
         data["diarization"]["enabled"] = False  # speaker labels need models; tests/test_speakers.py switches them on with fakes
+        data["transcribe"]["mode"] = "standard"  # tests of radio mode switch it on themselves
         for dotted, value in (overrides or {}).items():
             node = data
             *parents, last = dotted.split(".")
